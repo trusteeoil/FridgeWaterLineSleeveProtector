@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tube Sleeve Maker</title>
+<style>
+  /* ---- Layout: controls on the left, 3D view on the right (stacks on phones) ---- */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f4f6f8; color: #1f2933; display: flex; height: 100vh; overflow: hidden;
+  }
+  #panel {
+    width: 360px; min-width: 300px; background: #fff; border-right: 1px solid #dde3ea;
+    overflow-y: auto; padding: 14px 16px 24px;
+  }
+  #view { flex: 1; position: relative; }
+  #view canvas { display: block; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { font-size: 12px; color: #5f6b7a; margin-bottom: 12px; }
+  fieldset { border: 1px solid #e3e8ee; border-radius: 8px; margin: 0 0 12px; padding: 8px 10px 4px; }
+  legend { font-size: 12px; font-weight: 600; color: #3b4a5a; padding: 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+  .row { margin: 6px 0 10px; }
+  .row label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+  .row .help { font-size: 11px; color: #7b8794; margin-top: 2px; }
+  .row input[type=range] { width: 100%; accent-color: #2f6fde; }
+  .row input[type=number] { width: 72px; font-size: 13px; padding: 2px 4px; border: 1px solid #cfd7e0; border-radius: 4px; text-align: right; }
+  select { font-size: 13px; padding: 3px; border: 1px solid #cfd7e0; border-radius: 4px; width: 100%; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  button {
+    font-size: 13px; padding: 7px 10px; border-radius: 6px; border: 1px solid #cfd7e0;
+    background: #fff; cursor: pointer;
+  }
+  button:hover { background: #f0f4f9; }
+  button.primary { background: #2f6fde; color: #fff; border-color: #2f6fde; font-weight: 600; width: 100%; padding: 10px; font-size: 14px; }
+  button.primary:hover { background: #255cc0; }
+  #info { font-size: 12px; background: #f7f9fb; border: 1px solid #e3e8ee; border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; line-height: 1.6; }
+  #warn div { font-size: 12px; background: #fff6e5; border: 1px solid #f2d39b; color: #7a4f00; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+  #viewbar { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; align-items: center; background: rgba(255,255,255,.9); padding: 6px 8px; border-radius: 8px; font-size: 12px; border: 1px solid #dde3ea; }
+  #version { font-size: 11px; color: #9aa5b1; margin-top: 16px; text-align: center; }
+  @media (max-width: 760px) {
+    body { flex-direction: column-reverse; height: auto; overflow: auto; }
+    #panel { width: 100%; border-right: none; border-top: 1px solid #dde3ea; }
+    #view { height: 55vh; flex: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="panel">
+  <h1>Tube Sleeve Maker</h1>
+  <div class="sub">Clip-on wear sleeve for fridge water line (5/16" / 8mm poly tube). Adjust, preview, export STL.</div>
+
+  <div class="btns">
+    <button data-preset="snug">Snug 8.1</button>
+    <button data-preset="loose">Loose 8.4</button>
+    <button data-preset="straight">Straight</button>
+    <button id="resetBtn">Reset all</button>
+  </div>
+
+  <div id="controls"></div>
+
+  <div id="warn"></div>
+  <div id="info"></div>
+
+  <button class="primary" id="exportBtn">Download STL</button>
+
+  <div id="version">Tube Sleeve Maker v3</div>
+</div>
+
+<div id="view">
+  <div id="viewbar">
+    <label><input type="checkbox" id="showTube" checked> Show tube</label>
+    <button id="fitBtn">Reset view</button>
+  </div>
+</div>
+
+<!-- three.js for the 3D preview (needs internet on first load) -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+/* =====================================================================
+   PARAMETERS
+   Every adjustable dimension lives here. The UI is built from this list,
+   so adding a new slider is just adding a line.
+   ===================================================================== */
+const PARAMS = [
+  { group: 'Printing', id: 'printMode', label: 'Print orientation', type: 'select', def: 'flat',
+    options: [['flat', 'Lay flat: flat base, slot on top (no supports, any angle)'], ['stand', 'Stand on end (round, supports over ~45°)']] },
+  { group: 'Printing', id: 'baseDrop', label: 'Base height offset', unit: 'mm', min: -1, max: 2, step: 0.05, def: 0.4,
+    help: 'Lay-flat only. Lower = wider flat base but thinner wall under the bore.' },
+
+  { group: 'Fit', id: 'bore', label: 'Bore (inside diameter)', unit: 'mm', min: 6, max: 12, step: 0.05, def: 8.4,
+    help: 'Tube is ~7.94mm. 8.1 = snug, 8.4 = loose (use zip ties).' },
+  { group: 'Fit', id: 'wall', label: 'Wall thickness', unit: 'mm', min: 1, max: 4, step: 0.1, def: 2.0 },
+  { group: 'Fit', id: 'tubeOD', label: 'Tube OD (for preview + checks)', unit: 'mm', min: 5, max: 12, step: 0.01, def: 7.94 },
+
+  { group: 'Bend', id: 'angle', label: 'Bend angle', unit: '°', min: 0, max: 90, step: 1, def: 60 },
+  { group: 'Bend', id: 'bendR', label: 'Bend radius (centerline)', unit: 'mm', min: 10, max: 80, step: 0.5, def: 30,
+    help: '5/16" poly tube wants about 28.6mm or more.' },
+  { group: 'Bend', id: 'leg1', label: 'Straight leg A', unit: 'mm', min: 2, max: 60, step: 0.5, def: 18 },
+  { group: 'Bend', id: 'leg2', label: 'Straight leg B', unit: 'mm', min: 2, max: 60, step: 0.5, def: 18 },
+
+  { group: 'Snap slot', id: 'slotW', label: 'Slot width', unit: 'mm', min: 0, max: 10, step: 0.1, def: 6.4,
+    help: '0 = closed tube (slide-on, no snap). Narrower than the tube = clicks on.' },
+  { group: 'Snap slot', id: 'slotPos', label: 'Slot position (stand-on-end mode)', type: 'select', def: 'outside',
+    options: [['outside', 'Outside of bend (inside curve stays solid)'], ['inside', 'Inside of bend'], ['side', 'Side of bend']],
+    help: 'Lay-flat mode always puts the slot on top, so both curves stay solid.' },
+
+  { group: 'Ends', id: 'endRound', label: 'End edge rounding', unit: 'mm', min: 0, max: 1.6, step: 0.05, def: 0.8,
+    help: 'Rounds over both ends, inside and out, so nothing sharp rubs the tube or nearby wires. Capped at 40% of the wall.' },
+  { group: 'Ends', id: 'flareOn', label: 'Flared ends', type: 'checkbox', def: false,
+    help: 'Off = straight ends (slimmer, best where wires share the hinge). On = bell-mouth ends.' },
+  { group: 'Ends', id: 'flareLen', label: 'Flare length', unit: 'mm', min: 0, max: 15, step: 0.5, def: 5 },
+  { group: 'Ends', id: 'flareGrow', label: 'Flare growth (radius)', unit: 'mm', min: 0, max: 4, step: 0.1, def: 1.2,
+    help: 'How much wider the mouth gets. Keeps the tube from kinking at the edge.' },
+
+  { group: 'Zip tie grooves', id: 'grooveW', label: 'Groove width', unit: 'mm', min: 0, max: 10, step: 0.5, def: 5,
+    help: '0 = no grooves.' },
+  { group: 'Zip tie grooves', id: 'grooveD', label: 'Groove depth', unit: 'mm', min: 0, max: 1.5, step: 0.05, def: 0.7 },
+  { group: 'Zip tie grooves', id: 'grooveFrom', label: 'Distance from each end', unit: 'mm', min: 0, max: 30, step: 0.5, def: 7 },
+
+  { group: 'Quality', id: 'seg', label: 'Roundness (segments)', unit: '', min: 24, max: 192, step: 8, def: 96 },
+];
+
+const PRESETS = {
+  snug:     { bore: 8.1 },
+  loose:    { bore: 8.4 },
+  straight: { angle: 0 },
+};
+
+const STORE_KEY = 'tubeSleeveMaker.v2';
+let P = {};   // current values
+
+/* =====================================================================
+   UI BUILDING
+   Slider + number box per parameter, kept in sync. Saves to browser
+   storage so your last design is there next time (if the browser allows).
+   ===================================================================== */
+function buildControls() {
+  const box = document.getElementById('controls');
+  const groups = {};
+  PARAMS.forEach(p => {
+    if (!groups[p.group]) {
+      const fs = document.createElement('fieldset');
+      fs.innerHTML = `<legend>${p.group}</legend>`;
+      box.appendChild(fs);
+      groups[p.group] = fs;
+    }
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (p.type === 'checkbox') {
+      row.innerHTML = `<label style="justify-content:flex-start;gap:8px;cursor:pointer">
+          <input type="checkbox" id="in_${p.id}"> ${p.label}</label>
+        ${p.help ? `<div class="help">${p.help}</div>` : ''}`;
+    } else if (p.type === 'select') {
+      row.innerHTML = `<label>${p.label}</label>
+        <select id="in_${p.id}">${p.options.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('')}</select>
+        ${p.help ? `<div class="help">${p.help}</div>` : ''}`;
+    } else {
+      row.innerHTML = `<label><span>${p.label}${p.unit ? ' (' + p.unit + ')' : ''}</span>
+          <input type="number" id="num_${p.id}" min="${p.min}" max="${p.max}" step="${p.step}"></label>
+        <input type="range" id="in_${p.id}" min="${p.min}" max="${p.max}" step="${p.step}">
+        ${p.help ? `<div class="help">${p.help}</div>` : ''}`;
+    }
+    groups[p.group].appendChild(row);
+  });
+
+  // Wire events
+  PARAMS.forEach(p => {
+    const inp = document.getElementById('in_' + p.id);
+    const num = document.getElementById('num_' + p.id);
+    if (p.type === 'checkbox') {
+      inp.addEventListener('change', () => { P[p.id] = inp.checked; changed(); });
+    } else if (p.type === 'select') {
+      inp.addEventListener('change', () => { P[p.id] = inp.value; changed(); });
+    } else {
+      inp.addEventListener('input', () => { P[p.id] = parseFloat(inp.value); num.value = inp.value; changed(); });
+      num.addEventListener('change', () => {
+        let v = parseFloat(num.value);
+        if (isNaN(v)) v = p.def;
+        // Number box can go past the slider range if you really want
+        P[p.id] = v; inp.value = v; changed();
+      });
+    }
+  });
+}
+
+function setValues(vals) {
+  PARAMS.forEach(p => {
+    if (vals[p.id] === undefined) return;
+    P[p.id] = vals[p.id];
+    const inp = document.getElementById('in_' + p.id);
+    if (p.type === 'checkbox') inp.checked = !!vals[p.id];
+    else inp.value = vals[p.id];
+    const num = document.getElementById('num_' + p.id);
+    if (num) num.value = vals[p.id];
+  });
+}
+
+function defaults() {
+  const d = {};
+  PARAMS.forEach(p => d[p.id] = p.def);
+  return d;
+}
+
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(P)); } catch (e) { /* storage blocked, ignore */ }
+}
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { return null; }
+}
+
+// Grey out settings that don't apply to the chosen print orientation
+function syncModeUI() {
+  const flat = P.printMode === 'flat';
+  document.getElementById('in_slotPos').disabled = flat;
+  document.getElementById('in_baseDrop').disabled = !flat;
+  document.getElementById('num_baseDrop').disabled = !flat;
+  ['flareLen', 'flareGrow'].forEach(id => {
+    document.getElementById('in_' + id).disabled = !P.flareOn;
+    document.getElementById('num_' + id).disabled = !P.flareOn;
+  });
+}
+
+// Rebuild is throttled to one per animation frame so dragging stays smooth
+let pending = false;
+function changed() {
+  syncModeUI();
+  save();
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => { pending = false; rebuild(); });
+}
+
+/* =====================================================================
+   GEOMETRY
+   The sleeve is a C-shaped cross-section swept along a path:
+   straight leg A -> circular arc -> straight leg B.
+   We build it as a grid (along the length x around the C x inner/outer)
+   and close every side, so the STL is a clean watertight solid.
+   ===================================================================== */
+function buildSleeve(p) {
+  const ri0 = p.bore / 2;
+  const R = Math.max(p.bendR, ri0 + p.wall + 0.5);
+  const A = p.angle * Math.PI / 180;
+  const arcLen = R * A;
+  const Ltot = p.leg1 + arcLen + p.leg2;
+  const flareLen = Math.min(p.flareLen, Ltot / 2);
+
+  // Path frame at distance s: point, outward normal N (away from bend center), binormal B = Z
+  const T0 = [0, 1, 0], P0 = [R, 0, 0];
+  const PA = [R * Math.cos(A), R * Math.sin(A), 0], TA = [-Math.sin(A), Math.cos(A), 0];
+  function frame(s) {
+    if (s <= p.leg1) {
+      const t = p.leg1 - s;
+      return { P: [P0[0] - t * T0[0], P0[1] - t * T0[1], 0], N: [1, 0, 0] };
+    } else if (s <= p.leg1 + arcLen && arcLen > 0) {
+      const th = (s - p.leg1) / R;
+      return { P: [R * Math.cos(th), R * Math.sin(th), 0], N: [Math.cos(th), Math.sin(th), 0] };
+    } else {
+      const t = s - p.leg1 - arcLen;
+      return { P: [PA[0] + t * TA[0], PA[1] + t * TA[1], 0], N: [Math.cos(A), Math.sin(A), 0] };
+    }
+  }
+
+  // Radius changes along the length: flares at both ends, grooves on the outside
+  function flare(s) {
+    if (!p.flareOn) return 0;
+    const d = Math.min(s, Ltot - s);
+    if (flareLen <= 0 || d >= flareLen) return 0;
+    const t = 1 - d / flareLen;
+    return p.flareGrow * t * t;   // eased curve so the mouth opens smoothly
+  }
+  // Round-over at both ends: a quarter-circle that pulls the outside in and the
+  // inside out, so the end has no sharp edge to cut the tube or nearby wires.
+  const rr = Math.max(0, Math.min(p.endRound || 0, p.wall * 0.4));
+  function endRound(s) {
+    const d = Math.min(s, Ltot - s);
+    if (rr <= 0 || d >= rr) return 0;
+    const u = rr - d;
+    return rr - Math.sqrt(rr * rr - u * u);
+  }
+  function groove(s) {
+    if (p.grooveW <= 0 || p.grooveD <= 0) return 0;
+    const a0 = p.grooveFrom, a1 = p.grooveFrom + p.grooveW;
+    const fromEnd = Ltot - s;
+    if ((s >= a0 && s <= a1) || (fromEnd >= a0 && fromEnd <= a1)) return p.grooveD;
+    return 0;
+  }
+
+  // Sample positions along the length; extra samples at groove edges keep them crisp
+  const step = Math.max(0.3, Ltot / 500);
+  let ss = [];
+  for (let s = 0; s < Ltot; s += step) ss.push(s);
+  ss.push(Ltot);
+  // Fine steps through the rounded ends so the curve comes out smooth
+  for (let k = 1; k <= 16; k++) { const d = rr * (1 - Math.cos(k / 16 * Math.PI / 2)); ss.push(d, Ltot - d); }
+  if (p.grooveW > 0 && p.grooveD > 0) {
+    const e = 0.001;
+    [p.grooveFrom, p.grooveFrom + p.grooveW, Ltot - p.grooveFrom, Ltot - p.grooveFrom - p.grooveW]
+      .forEach(g => { if (g > e && g < Ltot - e) ss.push(g - e, g + e); });
+  }
+  ss = ss.filter(s => s >= 0 && s <= Ltot).sort((a, b) => a - b)
+         .filter((s, i, arr) => i === 0 || s - arr[i - 1] > 1e-6);
+
+  // Around-the-C angles. A flat slot of width w cuts each radius at a different angle.
+  const hasSlot = p.slotW > 0.01;
+  const flat = p.printMode === 'flat';
+  // Lay flat: slot points straight up (+Z, out of the bend plane)
+  const slotOff = flat ? Math.PI / 2 : ({ outside: 0, inside: Math.PI, side: Math.PI / 2 }[p.slotPos] || 0);
+
+  // Lay-flat outer shape: the round outside plus a 45° chamfered "foot",
+  // cut off by a flat floor at height -H. 45° keeps every surface printable
+  // without supports, and the floor is the same height along the whole part.
+  const H = ri0 + p.wall + p.baseDrop;
+  function outerDist(phi, r) {
+    if (!flat) return r;
+    const dx = Math.cos(phi), dy = Math.sin(phi);   // dy = up/down
+    let t = r;
+    if (-dy >= Math.SQRT1_2) t = Math.SQRT2 * r / (Math.abs(dx) - dy);   // on the 45° foot lines
+    if (dy < -1e-9) t = Math.min(t, H / -dy);                            // cut by the floor
+    return t;
+  }
+  const m = Math.max(8, Math.round(p.seg));
+  function slotHalfAngle(r) {
+    const h = Math.min(p.slotW / 2, r * 0.98);
+    return Math.asin(h / r);
+  }
+
+  const n = ss.length;
+  const cols = hasSlot ? m + 1 : m;   // open C has both edges, closed ring wraps
+  const pos = [];                     // vertex positions
+  const idx = (i, j, k) => ((i * cols + j) * 2 + k);   // k: 0 inner, 1 outer
+
+  for (let i = 0; i < n; i++) {
+    const s = ss[i];
+    const f = frame(s);
+    const fl = flare(s);
+    const er = endRound(s);
+    const rIn = ri0 + fl + er;
+    const radii = [rIn, Math.max(rIn + 0.3, ri0 + p.wall + fl - groove(s) - er)];
+    for (let j = 0; j < cols; j++) {
+      for (let k = 0; k < 2; k++) {
+        const r = radii[k];
+        let phi;
+        if (hasSlot) {
+          const a = slotHalfAngle(r);
+          phi = a + (2 * Math.PI - 2 * a) * (j / m);
+        } else {
+          phi = 2 * Math.PI * j / m;
+        }
+        phi += slotOff;
+        const c = Math.cos(phi), sn = Math.sin(phi);
+        // Outer surface follows the flat-base shape; never closer than 0.3mm to the bore
+        const d = k === 1 ? Math.max(radii[0] + 0.3, outerDist(phi, r)) : r;
+        pos.push(
+          f.P[0] + d * (c * f.N[0]),
+          f.P[1] + d * (c * f.N[1]),
+          f.P[2] + d * sn
+        );
+      }
+    }
+  }
+
+  // Faces. Winding follows a "box in parameter space" rule so every face
+  // points the same way; we flip all of them at the end if the volume is negative.
+  const tri = [];
+  const jNext = j => hasSlot ? j + 1 : (j + 1) % m;
+  const jCount = hasSlot ? m : m;
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < jCount; j++) {
+      const j1 = jNext(j);
+      // outer (k=1)
+      tri.push(idx(i, j, 1), idx(i + 1, j, 1), idx(i + 1, j1, 1));
+      tri.push(idx(i, j, 1), idx(i + 1, j1, 1), idx(i, j1, 1));
+      // inner (k=0), reversed
+      tri.push(idx(i, j, 0), idx(i + 1, j1, 0), idx(i + 1, j, 0));
+      tri.push(idx(i, j, 0), idx(i, j1, 0), idx(i + 1, j1, 0));
+    }
+  }
+  // End caps
+  for (let j = 0; j < jCount; j++) {
+    const j1 = jNext(j), a = 0, b = n - 1;
+    tri.push(idx(a, j, 0), idx(a, j, 1), idx(a, j1, 1));
+    tri.push(idx(a, j, 0), idx(a, j1, 1), idx(a, j1, 0));
+    tri.push(idx(b, j, 0), idx(b, j1, 1), idx(b, j, 1));
+    tri.push(idx(b, j, 0), idx(b, j1, 0), idx(b, j1, 1));
+  }
+  // Slot side walls
+  if (hasSlot) {
+    for (let i = 0; i < n - 1; i++) {
+      tri.push(idx(i, 0, 0), idx(i + 1, 0, 0), idx(i + 1, 0, 1));
+      tri.push(idx(i, 0, 0), idx(i + 1, 0, 1), idx(i, 0, 1));
+      tri.push(idx(i, m, 0), idx(i + 1, m, 1), idx(i + 1, m, 0));
+      tri.push(idx(i, m, 0), idx(i, m, 1), idx(i + 1, m, 1));
+    }
+  }
+
+  // Orient for printing.
+  //  Lay flat: bend lies in the bed plane, flat floor at z=0, centered on the bed.
+  //  Stand:    leg A points straight up, its end sitting on the bed.
+  const toPrint = flat
+    ? (x, y, z) => [x, y, z]
+    : (x, y, z) => [x - R, -z, y + p.leg1];
+  const out = new Float32Array(pos.length);
+  for (let v = 0; v < pos.length; v += 3) {
+    const q = toPrint(pos[v], pos[v + 1], pos[v + 2]);
+    out[v] = q[0]; out[v + 1] = q[1]; out[v + 2] = q[2];
+  }
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let v = 0; v < out.length; v += 3) for (let a = 0; a < 3; a++) {
+    mn[a] = Math.min(mn[a], out[v + a]); mx[a] = Math.max(mx[a], out[v + a]);
+  }
+  const shift = [-(mn[0] + mx[0]) / 2, -(mn[1] + mx[1]) / 2, -mn[2]];
+  for (let v = 0; v < out.length; v += 3) for (let a = 0; a < 3; a++) out[v + a] += shift[a];
+
+  // Fix winding if the whole thing came out inside-out
+  let vol = 0;
+  for (let t = 0; t < tri.length; t += 3) {
+    const a = tri[t] * 3, b = tri[t + 1] * 3, c = tri[t + 2] * 3;
+    vol += out[a] * (out[b + 1] * out[c + 2] - out[b + 2] * out[c + 1])
+         - out[a + 1] * (out[b] * out[c + 2] - out[b + 2] * out[c])
+         + out[a + 2] * (out[b] * out[c + 1] - out[b + 1] * out[c]);
+  }
+  if (vol < 0) for (let t = 0; t < tri.length; t += 3) { const s = tri[t + 1]; tri[t + 1] = tri[t + 2]; tri[t + 2] = s; }
+
+  // Centerline (for the preview tube), in the same print orientation
+  const center = [];
+  const ext = 12;   // show the tube poking out past each end
+  for (let s = -ext; s <= Ltot + ext; s += 1) {
+    let pt;
+    if (s < 0) { const f = frame(0); pt = [f.P[0], f.P[1] + s, 0]; }
+    else if (s > Ltot) { const f = frame(Ltot); const t = s - Ltot; pt = [f.P[0] + t * TA[0], f.P[1] + t * TA[1], 0]; }
+    else pt = frame(s).P;
+    const q = toPrint(pt[0], pt[1], pt[2]);
+    center.push(new THREE.Vector3(q[0] + shift[0], q[1] + shift[1], q[2] + shift[2]));
+  }
+
+  // Width of the flat floor in the middle section (for the info panel)
+  const flatW = flat ? 2 * Math.max(0, Math.SQRT2 * (ri0 + p.wall) - H) : 0;
+  return { positions: out, indices: tri, Ltot, center, volume: Math.abs(vol) / 6, flatW, H };
+}
+
+/* =====================================================================
+   3D PREVIEW (three.js)
+   ===================================================================== */
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setClearColor(0xf4f6f8);
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+camera.up.set(0, 0, 1);   // Z is up, like a printer
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a96a3, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7);
+sun.position.set(60, -80, 120);
+scene.add(sun);
+
+// Print bed grid (10mm squares)
+const grid = new THREE.GridHelper(120, 12, 0xb8c2cc, 0xdde3ea);
+grid.rotation.x = Math.PI / 2;
+scene.add(grid);
+
+const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x5b8def, roughness: 0.55, metalness: 0.05 });
+const tubeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, transparent: true, opacity: 0.45 });
+let sleeveMesh = null, tubeMesh = null, lastBuild = null;
+let firstFit = true;
+
+function rebuild() {
+  const b = buildSleeve(P);
+  lastBuild = b;
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+  g.setIndex(b.indices);
+  g.computeVertexNormals();
+  if (sleeveMesh) { scene.remove(sleeveMesh); sleeveMesh.geometry.dispose(); }
+  sleeveMesh = new THREE.Mesh(g, sleeveMat);
+  scene.add(sleeveMesh);
+
+  if (tubeMesh) { scene.remove(tubeMesh); tubeMesh.geometry.dispose(); tubeMesh = null; }
+  if (document.getElementById('showTube').checked) {
+    const curve = new THREE.CatmullRomCurve3(b.center);
+    const tg = new THREE.TubeGeometry(curve, Math.max(20, b.center.length), P.tubeOD / 2, 32, false);
+    tubeMesh = new THREE.Mesh(tg, tubeMat);
+    scene.add(tubeMesh);
+  }
+
+  updateInfo(b, g);
+  if (firstFit) { fitView(); firstFit = false; }
+}
+
+function fitView() {
+  if (!sleeveMesh) return;
+  const box = new THREE.Box3().setFromObject(sleeveMesh);
+  const c = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()).length();
+  controls.target.copy(c);
+  camera.position.set(c.x + size * 0.9, c.y - size * 1.3, c.z + size * 0.7);
+  controls.update();
+}
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+(function loop() {
+  requestAnimationFrame(loop);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+
+/* =====================================================================
+   INFO + SANITY CHECKS
+   Plain-language warnings for settings that will cause trouble.
+   ===================================================================== */
+function updateInfo(b, g) {
+  g.computeBoundingBox();
+  const s = new THREE.Vector3();
+  g.boundingBox.getSize(s);
+  const maxOD = P.bore + 2 * P.wall + (P.flareOn ? 2 * P.flareGrow : 0);
+  const grams = b.volume / 1000 * 1.27;   // PETG density, 100% infill
+  document.getElementById('info').innerHTML =
+    `<b>Length along tube:</b> ${b.Ltot.toFixed(1)} mm<br>` +
+    `<b>Size as printed:</b> ${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)} mm (X × Y × Z)<br>` +
+    `<b>Max OD${P.flareOn ? ' at flare' : ''}:</b> ${maxOD.toFixed(1)} mm<br>` +
+    `<b>Clearance on tube:</b> ${(P.bore - P.tubeOD).toFixed(2)} mm<br>` +
+    `<b>Approx weight (PETG, solid):</b> ${grams.toFixed(1)} g<br>` +
+    (P.printMode === 'flat'
+      ? `<b>Flat base width:</b> ${b.flatW.toFixed(1)} mm${P.flareOn ? ' (wider at the flared ends)' : ''}<br>` +
+        `<b>Wall under bore:</b> ${(b.H - P.bore / 2).toFixed(2)} mm<br>` +
+        `<span style="color:#5f6b7a">Prints lying flat, slot up. No supports at any bend angle.</span>`
+      : `<span style="color:#5f6b7a">Prints standing on leg A. No supports for bends up to ~45°.</span>`);
+
+  const w = [];
+  if (P.bore < P.tubeOD) w.push('Bore is smaller than the tube. It will squeeze the tube, which can restrict flow or crack it.');
+  if (P.bore - P.tubeOD > 0.6) w.push('Pretty loose. Plan on zip ties to stop it sliding.');
+  if (P.angle > 0 && P.bendR < 28.6) w.push('Bend radius under ~28.6mm. 5/16" poly tube may kink here.');
+  if (P.slotW > 0 && P.slotW >= P.tubeOD) w.push('Slot is as wide as the tube. It will fall off without zip ties.');
+  if (P.slotW > 0 && P.slotW < P.tubeOD * 0.6) w.push('Slot is narrow. It may be hard to snap on or could crack.');
+  if (P.grooveW > 0 && P.wall - P.grooveD < 1.0) w.push('Wall at the zip tie groove is under 1mm. It may crack there.');
+  if (P.printMode !== 'flat' && P.angle > 45) w.push('Bends over ~45° may need supports when printing standing up. Try Lay flat.');
+  if (P.printMode === 'flat') {
+    const H = P.bore / 2 + P.wall + P.baseDrop;
+    if (P.flareOn && H - (P.bore / 2 + P.flareGrow) < 0.8) w.push('Wall under the bore at the flared ends is under 0.8mm. Raise Base height offset or lower Flare growth.');
+    if (b.flatW < 3) w.push('Flat base is narrow (under 3mm). Lower Base height offset for better bed grip, or use a brim.');
+    if (P.slotW <= 0.01) w.push('Closed tube lying flat: the top of the bore has to bridge. Usually OK at this size, may sag a little.');
+  }
+  if (P.flareOn && P.flareLen > 0 && P.grooveW > 0 && P.grooveFrom < P.flareLen) w.push('Groove overlaps the flare. Zip ties may slide off the end.');
+  document.getElementById('warn').innerHTML = w.map(x => `<div>⚠ ${x}</div>`).join('');
+}
+
+/* =====================================================================
+   STL EXPORT (binary STL, millimeters)
+   ===================================================================== */
+function exportSTL() {
+  const b = lastBuild;
+  const tris = b.indices.length / 3;
+  const buf = new ArrayBuffer(84 + tris * 50);
+  const dv = new DataView(buf);
+  const header = 'Tube Sleeve Maker v3';
+  for (let i = 0; i < header.length; i++) dv.setUint8(i, header.charCodeAt(i));
+  dv.setUint32(80, tris, true);
+  const p = b.positions;
+  let o = 84;
+  for (let t = 0; t < b.indices.length; t += 3) {
+    const a = b.indices[t] * 3, c1 = b.indices[t + 1] * 3, c2 = b.indices[t + 2] * 3;
+    const ux = p[c1] - p[a], uy = p[c1 + 1] - p[a + 1], uz = p[c1 + 2] - p[a + 2];
+    const vx = p[c2] - p[a], vy = p[c2 + 1] - p[a + 1], vz = p[c2 + 2] - p[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    dv.setFloat32(o, nx / l, true); dv.setFloat32(o + 4, ny / l, true); dv.setFloat32(o + 8, nz / l, true);
+    o += 12;
+    for (const vi of [a, c1, c2]) {
+      dv.setFloat32(o, p[vi], true); dv.setFloat32(o + 4, p[vi + 1], true); dv.setFloat32(o + 8, p[vi + 2], true);
+      o += 12;
+    }
+    dv.setUint16(o, 0, true); o += 2;
+  }
+  const name = `Tube Sleeve ${P.angle}deg ${P.bore}mm bore.stl`;
+  const url = URL.createObjectURL(new Blob([buf], { type: 'model/stl' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = name;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+/* =====================================================================
+   STARTUP
+   ===================================================================== */
+buildControls();
+setValues(Object.assign(defaults(), load() || {}));
+syncModeUI();
+document.querySelectorAll('[data-preset]').forEach(btn =>
+  btn.addEventListener('click', () => { setValues(PRESETS[btn.dataset.preset]); changed(); }));
+document.getElementById('resetBtn').addEventListener('click', () => { setValues(defaults()); changed(); fitView(); });
+document.getElementById('exportBtn').addEventListener('click', exportSTL);
+document.getElementById('fitBtn').addEventListener('click', fitView);
+document.getElementById('showTube').addEventListener('change', rebuild);
+resize();
+rebuild();
+</script>
+</body>
+</html>
